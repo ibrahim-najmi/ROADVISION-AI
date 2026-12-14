@@ -1,76 +1,61 @@
-import csv
+import shutil
 from pathlib import Path
-import cv2
-from ultralytics import YOLO
-from backend.ai.traffic_analytics import TrafficAnalytics
-from backend.ai.safety_analyzer import SafetyAnalyzer
+from tempfile import TemporaryDirectory
+
+from backend.ai.pipeline import analyze_video
+from backend.ai.settings import AnalysisSettings, CountingLine, SafetySettings
+
 
 class RoadVideoAnalyzer:
-    ROAD_CLASSES=[0,1,2,3,5,7]
+    """Keep the original CLI contract while running the same pipeline as the dashboard."""
 
     def __init__(self, model_path="yolo11n.pt", confidence=0.35):
-        self.model=YOLO(model_path)
-        self.confidence=confidence
+        self.model_path = model_path
+        self.confidence = confidence
 
     def analyze_video(self, video_path, output_path, events_path, summary_path,
-                      line_ratio, safety_path, zone, expected_direction,
-                      proximity_pixels, wrong_way_min_pixels, proximity_min_frames=5):
-        source=Path(video_path)
-        if not source.exists():
+                      line_ratio, safety_path, zone, expected_direction, proximity_pixels,
+                      wrong_way_min_pixels, proximity_min_frames=5):
+        source = Path(video_path)
+        if not source.is_file():
             raise FileNotFoundError(f"Video not found: {source}")
-        cap=cv2.VideoCapture(str(source))
-        if not cap.isOpened():
-            raise RuntimeError(f"Cannot open video: {source}")
-        fps=cap.get(cv2.CAP_PROP_FPS) or 25.0
-        width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        if width<=0 or height<=0:
-            cap.release()
-            raise RuntimeError("Invalid video dimensions.")
-        line_y=int(height*line_ratio)
-        traffic=TrafficAnalytics(line_y)
-        safety=SafetyAnalyzer(zone,expected_direction,proximity_pixels,proximity_min_frames,wrong_way_min_pixels)
-        out=Path(output_path); events_file=Path(events_path); summary_file=Path(summary_path); safety_file=Path(safety_path)
-        for p in (out,events_file,summary_file,safety_file): p.parent.mkdir(parents=True,exist_ok=True)
-        writer=cv2.VideoWriter(str(out),cv2.VideoWriter_fourcc(*"mp4v"),fps,(width,height))
-        if not writer.isOpened():
-            cap.release()
-            raise RuntimeError(f"Cannot create output video: {out}")
-        frame_no=0
+        settings = AnalysisSettings(confidence=self.confidence, lines=[
+            CountingLine(id="default", name="Default road line", start=(0, line_ratio), end=(1, line_ratio))
+        ], safety=SafetySettings(zone=zone, expected_direction=expected_direction,
+                                 proximity_pixels=proximity_pixels, wrong_way_min_pixels=wrong_way_min_pixels))
+        # Retain the legacy CLI’s frame-based option by converting it using the source FPS.
+        import cv2
+
+        cap = cv2.VideoCapture(str(source))
         try:
-            while True:
-                ok,frame=cap.read()
-                if not ok: break
-                frame_no+=1
-                result=self.model.track(source=frame,persist=True,tracker="bytetrack.yaml",
-                    conf=self.confidence,classes=self.ROAD_CLASSES,verbose=False)[0]
-                _,n,density=traffic.update_frame(frame_no,result.boxes,result.names)
-                safety_now=safety.update(frame_no,result.boxes,result.names,width,height)
-                annotated=result.plot()
-                cv2.line(annotated,(0,line_y),(width-1,line_y),(0,255,255),2)
-                l,t,r,b=zone
-                cv2.rectangle(annotated,(int(l*width),int(t*height)),
-                    (int(r*width),int(b*height)),(0,165,255),2)
-                cv2.putText(annotated,f"Objects: {n} | Density: {density} | Crossings: {len(traffic.events)}",
-                    (12,28),cv2.FONT_HERSHEY_SIMPLEX,0.58,(255,255,255),2,cv2.LINE_AA)
-                cv2.putText(annotated,f"Safety review events this frame: {len(safety_now)}",
-                    (12,54),cv2.FONT_HERSHEY_SIMPLEX,0.58,(0,200,255),2,cv2.LINE_AA)
-                writer.write(annotated)
-                if frame_no%30==0:
-                    print(f"Processed {frame_no} frames | crossings={len(traffic.events)} | safety events={len(safety.events)}")
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            fps = fps if 1 <= fps <= 480 else 25
+            line_y = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) * line_ratio)
         finally:
-            cap.release(); writer.release()
-        with events_file.open("w",newline="",encoding="utf-8") as f:
-            fields=["frame","track_id","class","direction","center_x","center_y"]
-            w=csv.DictWriter(f,fieldnames=fields); w.writeheader(); w.writerows(traffic.events)
-        report=traffic.summary()
-        with summary_file.open("w",newline="",encoding="utf-8") as f:
-            w=csv.writer(f); w.writerow(["metric","value"])
-            for k,v in report.items():
-                if isinstance(v,dict):
-                    for sub,val in v.items(): w.writerow([f"{k}_{sub}",val])
-                else: w.writerow([k,v])
-        with safety_file.open("w",newline="",encoding="utf-8") as f:
-            fields=["frame","event_type","track_id_or_pair","class","severity","confidence","details"]
-            w=csv.DictWriter(f,fieldnames=fields); w.writeheader(); w.writerows(safety.events)
-        return report,safety.events,out.resolve(),events_file.resolve(),summary_file.resolve(),safety_file.resolve(),line_y
+            cap.release()
+        settings.safety.persistence = (proximity_min_frames - 1) / fps
+        outputs = list(map(Path, (output_path, events_path, summary_path, safety_path)))
+        resolved = {path.resolve() for path in outputs}
+        if source.resolve() in resolved:
+            raise ValueError("Output paths must differ from the source video.")
+        if len(resolved) != len(outputs):
+            raise ValueError("Choose a distinct path for each video and CSV output.")
+        with TemporaryDirectory(prefix="roadvision-") as work:
+            folder = Path(work)
+            report, safety, _ = analyze_video(source, folder, "cli", settings, model_path=self.model_path,
+                                              legacy_crossings=True)
+            for name, path in zip(("annotated.mp4", "traffic_events.csv", "traffic_summary.csv", "safety_alerts.csv"),
+                                  outputs):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(folder / name, path)
+            for warning in safety:
+                if warning["evidence_path"]:
+                    name = warning["evidence_path"]
+                    target = outputs[3].with_name(f"{outputs[3].stem}_{name}")
+                    shutil.copyfile(folder / name, target)
+                    warning["evidence_path"] = target.name
+            if any(event["evidence_path"] for event in safety):
+                from backend.ai.pipeline import write_csv, SAFETY_FIELDS
+
+                write_csv(outputs[3], SAFETY_FIELDS, safety)
+        return report, safety, *(path.resolve() for path in outputs), line_y

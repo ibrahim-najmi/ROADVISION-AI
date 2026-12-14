@@ -1,6 +1,8 @@
-ultralytics
+ultralytics>=8.3,<9
 opencv-python
+imageio-ffmpeg>=0.6,<0.7
 lap>=0.5.12
+pydantic>=2.7,<3
 fastapi>=0.115,<1.0
 uvicorn[standard]>=0.30,<1.0
 python-multipart>=0.0.9

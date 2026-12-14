@@ -1,29 +1,330 @@
-import React,{useEffect,useMemo,useRef,useState} from 'react';
-import {Activity,AlertTriangle,ArrowDownToLine,Car,ChartNoAxesCombined,CheckCircle2,Clock3,CloudUpload,Database,FileVideo2,Gauge,History,LayoutDashboard,LoaderCircle,Menu,PersonStanding,Play,RefreshCw,ShieldCheck,Video,Wifi, X} from 'lucide-react';
-import {Area,AreaChart,Bar,BarChart,CartesianGrid,Cell,Line,LineChart,ResponsiveContainer,Tooltip,XAxis,YAxis} from 'recharts';
-const API='http://127.0.0.1:8000/api';
-const fmt=n=>Number(n||0).toLocaleString();
-function Stat({icon:Icon,label,value,sub,tone='blue'}){return <div className="stat-card"><div className={'stat-icon '+tone}><Icon size={19}/></div><div className="stat-copy"><span>{label}</span><strong>{value??'—'}</strong><small>{sub}</small></div></div>}
-function App(){
- const [health,setHealth]=useState(null),[file,setFile]=useState(null),[job,setJob]=useState(null),[history,setHistory]=useState([]),[uploading,setUploading]=useState(false),[error,setError]=useState(''),[drag,setDrag]=useState(false),[mobile,setMobile]=useState(false); const input=useRef();
- const refreshHistory=async()=>{try{const r=await fetch(API+'/jobs');if(r.ok)setHistory(await r.json())}catch{}};
- useEffect(()=>{fetch(API+'/health').then(r=>r.json()).then(setHealth).catch(()=>setHealth({status:'offline'}));refreshHistory()},[]);
- useEffect(()=>{if(!job?.id||!['queued','processing'].includes(job.status))return;let active=true;const tick=async()=>{try{const r=await fetch(`${API}/jobs/${job.id}`);if(r.ok){const j=await r.json();if(active){setJob(j);if(['completed','failed'].includes(j.status))refreshHistory()}}}catch{}};tick();const t=setInterval(tick,900);return()=>{active=false;clearInterval(t)}},[job?.id,job?.status]);
- const choose=f=>{if(!f)return;const ext=f.name.toLowerCase().split('.').pop();if(!['mp4','avi','mov','mkv'].includes(ext)){setError('Please select an MP4, AVI, MOV or MKV video.');return}if(f.size>500*1024*1024){setError('Maximum upload size is 500 MB.');return}setError('');setFile(f)};
- const start=async()=>{if(!file)return;setUploading(true);setError('');setJob(null);const fd=new FormData();fd.append('video',file);try{const r=await fetch(API+'/jobs',{method:'POST',body:fd});const data=await r.json();if(!r.ok)throw new Error(data.detail||'Upload failed');setJob(data);setFile(null);refreshHistory()}catch(e){setError(e.message+' — make sure the backend server is running.')}finally{setUploading(false)}};
- const openHistory=async id=>{try{const r=await fetch(`${API}/jobs/${id}`);if(r.ok)setJob(await r.json())}catch{}};
- const metrics=job?.metrics||{},summary=job?.summary||{};const counts=metrics.detected_class_instances||{};const classData=Object.entries(counts).filter(([k])=>k!=='person').map(([name,count])=>({name:name[0].toUpperCase()+name.slice(1),count}));const density=summary.density_frame_percentages||{};const densityData=['Low','Medium','High'].map(name=>({name,value:density[name]||0}));
- const download=kind=>{if(job?.id)window.open(`${API}/jobs/${job.id}/report/${kind}`,'_blank')};
- return <div className="app-shell"><aside className={'sidebar '+(mobile?'show':'')}><div className="brand"><div className="brand-mark"><Activity size={22}/></div><div><b>ROADVISION<span>AI</span></b><small>TRAFFIC INTELLIGENCE</small></div><button className="mobile-close" onClick={()=>setMobile(false)}><X size={18}/></button></div><div className="nav-label">WORKSPACE</div><a className="nav-item active"><LayoutDashboard size={18}/>Overview</a><a className="nav-item" href="#live"><Video size={18}/>Live analysis</a><a className="nav-item" href="#analytics"><ChartNoAxesCombined size={18}/>Analytics</a><a className="nav-item" href="#safety"><ShieldCheck size={18}/>Safety monitoring</a><div className="nav-label history-label">YOUR WORK</div><a className="nav-item" href="#history"><History size={18}/>Processing history</a><div className="sidebar-bottom"><div className="system-card"><div className="system-head"><span className={'pulse '+(health?.status==='ok'?'online':'')}></span> SYSTEM STATUS</div><b>{health?.status==='ok'?'Backend connected':'Backend offline'}</b><small>{health?.model_file_present?'YOLO model file detected':'Model downloads on first run'}</small></div><div className="version">ROADVISION AI <span>v1.0.0</span></div></div></aside>
- <main className="main"><header className="topbar"><button className="menu-btn" onClick={()=>setMobile(true)}><Menu/></button><div className="crumb">Workspace <span>/</span> Overview</div><div className="top-right"><div className={'connection '+(health?.status==='ok'?'connected':'')}><span></span>{health?.status==='ok'?'API Connected':'API Disconnected'}</div><div className="avatar">RV</div></div></header>
- <div className="content"><section className="page-heading"><div><div className="eyebrow">INTELLIGENT ROAD MONITORING</div><h1>Traffic overview</h1><p>Monitor road activity, analyze traffic patterns and review safety signals.</p></div><button className="outline-btn" onClick={()=>{refreshHistory();fetch(API+'/health').then(r=>r.json()).then(setHealth).catch(()=>setHealth({status:'offline'}))}}><RefreshCw size={15}/> Refresh data</button></section>
- <section className="stats-grid"><Stat icon={Car} label="Vehicle crossings" value={fmt(summary.total_line_crossings)} sub="Unique tracked vehicles"/><Stat icon={PersonStanding} label="Pedestrians observed" value={fmt(metrics.pedestrians_seen_instances)} sub="Detection instances" tone="violet"/><Stat icon={Gauge} label="Avg. road users / frame" value={summary.average_objects_per_frame??'—'} sub="Vehicles + pedestrians" tone="cyan"/><Stat icon={AlertTriangle} label="Safety review events" value={fmt(metrics.safety_events)} sub="Experimental review prompts" tone="amber"/></section>
- <section className="panel upload-panel"><div className="panel-title"><div><div className="eyebrow">START AN ANALYSIS</div><h2>Upload traffic footage</h2><p>Analyze a road video and watch detections update in real time.</p></div><div className="supported"><FileVideo2 size={17}/> MP4 · AVI · MOV · MKV</div></div><div className={'dropzone '+(drag?'dragging':'')} onDragOver={e=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={e=>{e.preventDefault();setDrag(false);choose(e.dataTransfer.files[0])}} onClick={()=>input.current?.click()}><input ref={input} type="file" accept="video/mp4,video/avi,video/quicktime,video/x-matroska,.mkv" hidden onChange={e=>choose(e.target.files[0])}/><div className="upload-icon"><CloudUpload size={23}/></div><b>{file?file.name:'Drop your video here, or browse files'}</b><span>{file?`${(file.size/1024/1024).toFixed(1)} MB · Ready to process`:'Choose a video file up to 500 MB'}</span></div><div className="upload-footer"><span><ShieldCheck size={15}/> Files are processed locally on your machine</span><button className="primary-btn" disabled={!file||uploading||health?.status!=='ok'} onClick={e=>{e.stopPropagation();start()}}>{uploading?<LoaderCircle className="spin" size={16}/>:<Play size={16} fill="currentColor"/>}{uploading?'Uploading…':'Start processing'}</button></div>{error&&<div className="error-msg"><AlertTriangle size={16}/>{error}</div>}</section>
- <section id="live" className="live-grid"><div className="panel video-panel"><div className="panel-header"><div><div className="eyebrow">COMPUTER VISION FEED</div><h2>Live video analysis</h2></div><span className={'status-pill '+(job?.status==='processing'?'working':job?.status==='completed'?'done':'idle')}><i></i>{job?.status==='processing'?'Processing':job?.status==='completed'?'Completed':job?.status==='failed'?'Failed':'Awaiting video'}</span></div><div className="video-stage">{job?.id&&['queued','processing'].includes(job.status)?<img src={`${API}/jobs/${job.id}/stream`} alt="Live annotated video stream"/>:job?.status==='completed'?<div className="video-placeholder"><CheckCircle2 size={42}/><b>Video processing complete</b><span>Download the annotated video below or select another clip.</span><button className="outline-btn" onClick={()=>download('video')}><ArrowDownToLine size={15}/> Download annotated video</button></div>:<div className="video-placeholder"><div className="video-placeholder-icon"><Video size={30}/></div><b>Your live video feed will appear here</b><span>Upload a traffic video to start AI detection and tracking.</span></div>}</div>{job?.status==='completed'&&<div className="report-actions"><button className="small-action" onClick={()=>download('traffic_events')}><ArrowDownToLine size={13}/> Traffic events CSV</button><button className="small-action" onClick={()=>download('traffic_summary')}><ArrowDownToLine size={13}/> Summary CSV</button><button className="small-action" onClick={()=>download('safety_events')}><ArrowDownToLine size={13}/> Safety CSV</button></div>}<div className="video-meta"><span><Wifi size={14}/> {job?.filename||'No video selected'}</span><span>{job?.frame?`Frame ${fmt(job.frame)}${job.total_frames?` / ${fmt(job.total_frames)}`:''}`:'Waiting for input'}</span></div>{job&&<div className="progress-wrap"><div className="progress-label"><span>Processing progress</span><b>{job.progress!=null?`${job.progress}%`:job.status}</b></div><div className="progress-track"><div className="progress-fill" style={{width:`${job.progress||0}%`}}/></div></div>}{job?.error&&<div className="error-msg"><AlertTriangle size={16}/>{job.error}</div>}</div>
- <div className="panel live-metrics"><div className="eyebrow">LIVE TELEMETRY</div><h2>Processing metrics</h2><div className="metric-list"><div><span>Vehicle line crossings</span><b>{fmt(metrics.total_line_crossings)}</b></div><div><span>Objects in current frame</span><b>{fmt(metrics.objects_current_frame)}</b></div><div><span>Current traffic density</span><b className="density-text">{metrics.current_density||'—'}</b></div><div><span>Maximum objects / frame</span><b>{fmt(metrics.maximum_objects_in_one_frame)}</b></div><div><span>Safety review events</span><b>{fmt(metrics.safety_events)}</b></div><div><span>Frames processed</span><b>{fmt(job?.frame)}</b></div></div><div className="class-box"><div className="class-title">DETECTED VEHICLE CLASSES</div>{classData.length?classData.map(x=><div className="class-row" key={x.name}><span>{x.name}</span><b>{fmt(x.count)}</b></div>):<div className="muted-small">Vehicle detections will appear here.</div>}</div></div></section>
- <section id="analytics" className="charts-grid"><div className="panel chart-panel"><div className="panel-header"><div><div className="eyebrow">TRAFFIC COMPOSITION</div><h2>Vehicle detections by class</h2></div><span className="chart-tag">Current job</span></div>{classData.length?<ResponsiveContainer width="100%" height={230}><BarChart data={classData} margin={{top:12,right:8,left:-18,bottom:0}}><CartesianGrid strokeDasharray="3 3" stroke="#202b3d" vertical={false}/><XAxis dataKey="name" stroke="#78869b" tickLine={false} axisLine={false}/><YAxis stroke="#78869b" tickLine={false} axisLine={false}/><Tooltip contentStyle={{background:'#101a2a',border:'1px solid #26344a',borderRadius:10,color:'#fff'}}/><Bar dataKey="count" fill="#43a6ff" radius={[5,5,0,0]}/></BarChart></ResponsiveContainer>:<div className="empty-chart">Process a video to populate vehicle class analytics.</div>}</div><div className="panel chart-panel"><div className="panel-header"><div><div className="eyebrow">ROAD ACTIVITY</div><h2>Traffic density distribution</h2></div><span className="chart-tag">% of frames</span></div>{summary.frames_processed?<><ResponsiveContainer width="100%" height={230}><BarChart data={densityData} margin={{top:12,right:8,left:-18,bottom:0}}><CartesianGrid strokeDasharray="3 3" stroke="#202b3d" vertical={false}/><XAxis dataKey="name" stroke="#78869b" tickLine={false} axisLine={false}/><YAxis unit="%" stroke="#78869b" tickLine={false} axisLine={false}/><Tooltip contentStyle={{background:'#101a2a',border:'1px solid #26344a',borderRadius:10,color:'#fff'}}/><Bar dataKey="value" fill="#35c6a1" radius={[5,5,0,0]}/></BarChart></ResponsiveContainer><div className="density-note">Heuristic thresholds: Low 0–5 · Medium 6–15 · High 16+ detected road users per frame.</div></>:<div className="empty-chart">Density analysis will appear after processing.</div>}</div></section>
- <section id="safety" className="panel safety-panel"><div className="panel-header"><div><div className="eyebrow">EXPERIMENTAL REVIEW SIGNALS</div><h2>Safety monitoring</h2><p>These are image-space heuristics for manual review, not collision predictions.</p></div><div className="safety-count"><AlertTriangle size={17}/><b>{fmt(metrics.safety_events)}</b><span>events</span></div></div><div className="safety-items"><div><div className="safety-dot info"></div><div><b>Zone entry information</b><span>Objects entering the configured region. Entry alone does not indicate danger.</span></div></div><div><div className="safety-dot warn"></div><div><b>Persistent person–vehicle proximity</b><span>Requires repeated close centre positions across multiple frames; pixel distance is not metres.</span></div></div><div><div className="safety-dot neutral"></div><div><b>Direction review</b><span>Disabled unless a camera-specific expected direction is configured.</span></div></div></div></section>
- <section id="history" className="panel history-panel"><div className="panel-header"><div><div className="eyebrow">RECENT ACTIVITY</div><h2>Processing history</h2></div><button className="text-btn" onClick={refreshHistory}><RefreshCw size={14}/> Refresh</button></div>{history.length?<div className="history-table"><div className="history-row table-head"><span>VIDEO</span><span>STATUS</span><span>LINE CROSSINGS</span><span>DATE</span><span></span></div>{history.map(h=><div className="history-row" key={h.id}><span className="history-name"><FileVideo2 size={17}/><b>{h.filename}</b></span><span><i className={'history-status '+h.status}></i>{h.status}</span><span>{fmt(h.summary?.total_line_crossings)}</span><span>{new Date(h.created_at).toLocaleString()}</span><span><button className="small-action" onClick={()=>openHistory(h.id)}>View</button></span></div>)}</div>:<div className="history-empty"><Database size={22}/><span>Your processed videos will be listed here.</span></div>}</section>
- <footer className="footer"><span>© 2026 ROADVISION AI</span><span>Computer vision for smarter road monitoring</span></footer></div></main></div>
+import {useEffect, useRef, useState} from 'react';
+import {Activity, ArrowDownToLine, CarFront, CircleAlert, Clock3, FileVideo, History,
+  LayoutGrid, PersonStanding, Play, ShieldAlert, Upload, Video} from 'lucide-react';
+import Configuration, {defaults} from './Configuration.jsx';
+
+const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api';
+const activeStatuses = ['queued', 'processing', 'cancelling'];
+const vehicles = [['car', 'Cars'], ['truck', 'Trucks'], ['motorcycle', 'Motorcycles'], ['bus', 'Buses'], ['bicycle', 'Bicycles']];
+const titles = {
+  PERSISTENT_PROXIMITY_REVIEW: 'Road users too close',
+  DIRECTION_REVIEW: 'Possible unusual direction',
+  POTENTIAL_RED_LIGHT_REVIEW: 'Possible red-light crossing',
+};
+const number = value => value == null ? '—' : Number(value).toLocaleString();
+const statusLabel = status => ({queued:'Waiting to start', processing:'Analyzing video', cancelling:'Stopping analysis',
+  cancelled:'Analysis cancelled', completed:'Analysis complete', failed:'Analysis failed'})[status] || 'Ready for a video';
+const seconds = value => value == null ? '—' : `${Number(value).toFixed(2)} sec`;
+
+async function request(path, options) {
+  let response;
+  try { response = await fetch(API + path, options); }
+  catch { throw new Error('Could not connect to RoadVision. Check that the backend is running.'); }
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = data?.detail;
+    if (Array.isArray(detail)) {
+      throw new Error(detail.map(item => `${item.loc?.join(' / ') || 'Settings'} — ${item.msg}`).join(' · '));
+    }
+    throw new Error(detail || 'The request could not be completed.');
+  }
+  if (!data) throw new Error('The backend returned an unreadable response.');
+  return data;
 }
-export default App;
+
+function Stat({icon: Icon, label, value, help, tone}) {
+  return <div className="stat" title={help}>
+    <div className="stat-label"><span className={`stat-icon ${tone}`}><Icon size={18}/></span>{label}</div>
+    <strong>{value}</strong>
+  </div>;
+}
+
+function MetricRows({items}) {
+  return <dl className="metric-rows">{items.map(([label, value, help]) =>
+    <div key={label} title={help}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
+}
+
+function Breakdown({counts}) {
+  const max = Math.max(1, ...Object.values(counts || {}));
+  return <section className="panel">
+    <h2>Vehicle breakdown</h2>
+    <ul className="breakdown">{vehicles.map(([key, label]) => {
+      const count = counts?.[key] ?? 0;
+      return <li key={key}>
+        <span>{label}</span>
+        <div className="bar-track" aria-hidden="true"><div style={{width: `${100 * count / max}%`}}/></div>
+        <strong>{number(count)}</strong>
+      </li>;
+    })}</ul>
+  </section>;
+}
+
+function Safety({job, metrics}) {
+  const [page, setPage] = useState(null);
+  const [offset, setOffset] = useState(0);
+  const complete = job?.status === 'completed';
+  const jobId = job?.id;
+  useEffect(() => {
+    if (!complete) return;
+    let current = true;
+    request(`/jobs/${jobId}/events?offset=${offset}&warnings_only=true`)
+      .then(data => { if (current) setPage({...data, offset}); })
+      .catch(error => { if (current) setPage({error: error.message, offset}); });
+    return () => { current = false; };
+  }, [complete, jobId, offset]);
+
+  const visible = page?.offset === offset ? page : null;
+  return <section className="panel safety-panel">
+    <h2><ShieldAlert size={19}/> Safety alerts</h2>
+    {!complete && <p className="muted">{metrics.safety_warnings > 0
+      ? `${metrics.safety_warnings} potential alerts so far. Details appear when analysis finishes.`
+      : 'Potential alerts appear here after analysis.'}</p>}
+    {complete && !visible && <p className="muted" role="status">Loading alerts…</p>}
+    {visible?.error && <p className="muted" role="alert">{visible.error}</p>}
+    {visible?.events?.length === 0 && <p className="muted">
+      {job.settings?.safety?.enabled === false ? 'Safety alerts were turned off for this video.' : 'No safety warnings were detected.'}
+    </p>}
+    {visible?.events?.map((event, i) => <article className="warning" key={`${event.frame}-${i}`}>
+      <div>
+        <strong>{event.title || titles[event.event_type] || 'Safety alert'}</strong>
+        <time>{event.timestamp !== '' && event.timestamp != null ? seconds(event.timestamp) : `Frame ${event.frame}`}</time>
+        <p>{event.event_type === 'PERSISTENT_PROXIMITY_REVIEW'
+          ? 'A person and vehicle stayed close together in the video. Review the footage to check what happened.'
+          : event.details}</p>
+      </div>
+      {event.evidence_path && <a className="button secondary small" target="_blank" rel="noreferrer"
+        href={`${API}/jobs/${jobId}/evidence/${encodeURIComponent(event.evidence_path)}`}>View image</a>}
+    </article>)}
+    {(offset > 0 || visible?.has_more) && <div className="report-links">
+      <button type="button" className="button secondary small" disabled={!offset} onClick={() => setOffset(offset - 30)}>Previous</button>
+      <button type="button" className="button secondary small" disabled={!visible?.has_more} onClick={() => setOffset(offset + 30)}>Next</button>
+    </div>}
+  </section>;
+}
+
+function VideoPanel({job, metrics, cancel, error}) {
+  const [playbackError, setPlaybackError] = useState(false);
+  const active = activeStatuses.includes(job?.status);
+  const completed = job?.status === 'completed';
+  const route = `${API}/jobs/${job?.id}`;
+  const reports = [
+    ['traffic_summary', 'Traffic Summary CSV'],
+    ...(job?.settings || metrics.report_format === 2 ? [['vehicle_details', 'Vehicle Details CSV']] : []),
+    ['safety_alerts', 'Safety Alerts CSV'],
+    ['video', 'Analyzed MP4'],
+  ];
+  return <div className="panel video-panel">
+    <div className="video-heading">
+      <div><h2>{active ? 'Live results' : 'Video analysis'}</h2>{job?.filename && <p className="muted">{job.filename}</p>}</div>
+      <span className={`status ${job?.status || ''}`} role="status">{statusLabel(job?.status)}</span>
+    </div>
+    <div className="video-surface">
+      {active && job.frame > 0 && <img src={`${route}/stream`} alt="Live annotated video"/>}
+      {active && !job.frame && <div className="video-empty"><Video size={30}/>
+        <span>{job.status === 'queued' ? 'Waiting for an analysis slot.' : 'Preparing the video preview…'}</span></div>}
+      {completed && !playbackError && <video controls playsInline preload="metadata"
+        poster={metrics.last_valid_frame ? `${route}/preview` : undefined}
+        src={`${route}/playback`} onError={() => setPlaybackError(true)} aria-label="Analyzed video"/>}
+      {(!job || (!active && !completed) || (completed && playbackError)) && <div className="video-empty">
+        <Video size={30}/><span>{playbackError ? 'Preview unavailable. Download the analyzed video below.' : 'Your analyzed video will appear here.'}</span>
+      </div>}
+    </div>
+    {active && <div className="processing">
+      <label>Progress{job.progress == null ? '' : ` · ${job.progress}%`}
+        <progress max="100" value={job.progress ?? undefined}/></label>
+      <button type="button" className="button secondary small" disabled={job.status === 'cancelling'} onClick={cancel}>Cancel</button>
+    </div>}
+    {completed && <div className="report-links">
+      {reports.map(([kind, label]) => <a key={kind} className="button secondary small"
+        href={`${route}/report/${kind}`}><ArrowDownToLine size={14}/>{label}</a>)}
+    </div>}
+    {(error || job?.error) && <p className="error" role="alert"><CircleAlert size={17}/>{error || job.error}</p>}
+  </div>;
+}
+
+export default function App() {
+  const [online, setOnline] = useState(false);
+  const [history, setHistory] = useState([]);
+  const [file, setFile] = useState(null);
+  const [job, setJob] = useState(null);
+  const [config, setConfig] = useState(defaults);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const [jobError, setJobError] = useState('');
+  const [dragging, setDragging] = useState(false);
+  const selection = useRef(0);
+  const input = useRef();
+  const active = activeStatuses.includes(job?.status);
+  const jobId = job?.id;
+
+  async function refresh() {
+    const [api, jobs] = await Promise.allSettled([request('/health'), request('/jobs')]);
+    setOnline(api.status === 'fulfilled' && api.value.status === 'ok');
+    if (jobs.status === 'fulfilled') setHistory(jobs.value);
+  }
+
+  useEffect(() => { refresh(); }, []);
+  useEffect(() => {
+    if (!active || !jobId) return;
+    let current = true;
+    let timer;
+    async function poll() {
+      try {
+        const result = await request(`/jobs/${jobId}`);
+        if (!current) return;
+        setJobError('');
+        setJob(old => {
+          if (old?.id !== jobId || !activeStatuses.includes(old.status)) return old;
+          if (old.status === 'cancelling' && ['queued', 'processing'].includes(result.status)) return old;
+          return result;
+        });
+        if (!activeStatuses.includes(result.status)) { refresh(); return; }
+      } catch (error) { if (current) setJobError(error.message); }
+      if (current) timer = setTimeout(poll, 1100);
+    }
+    timer = setTimeout(poll, 500);
+    return () => { current = false; clearTimeout(timer); };
+  }, [active, jobId]);
+
+  function choose(video) {
+    if (!video || uploading) return;
+    if (!/\.(mp4|avi|mov|mkv)$/i.test(video.name)) {
+      setUploadError('Choose an MP4, AVI, MOV, or MKV file.'); return;
+    }
+    if (!video.size || video.size > 500 * 1024 * 1024) {
+      setUploadError('Choose a nonempty video under 500 MB.'); return;
+    }
+    setFile(video);
+    setUploadError('');
+  }
+
+  async function start(event) {
+    event.preventDefault();
+    if (!file || uploading) return;
+    const revision = ++selection.current;
+    setUploadError('');
+    setUploading(true);
+    const data = new FormData();
+    data.append('video', file);
+    data.append('settings', JSON.stringify({
+      ...config,
+      lines: config.lines.map((line, i) => ({...line,
+        name: line.name.trim() || `Counting line ${i + 1}`,
+        negative_to_positive_name: line.negative_to_positive_name.trim() || 'Direction 1',
+        positive_to_negative_name: line.positive_to_negative_name.trim() || 'Direction 2',
+      })),
+    }));
+    try {
+      const next = await request('/jobs', {method: 'POST', body: data});
+      if (revision === selection.current) { setJob(next); setJobError(''); }
+      setFile(null);
+      refresh();
+    } catch (error) { setUploadError(error.message); }
+    finally { setUploading(false); }
+  }
+
+  async function open(id) {
+    const revision = ++selection.current;
+    try {
+      const next = await request(`/jobs/${id}`);
+      if (revision === selection.current) { setJob(next); setJobError(''); }
+    } catch (error) { if (revision === selection.current) setJobError(error.message); }
+  }
+
+  async function cancel() {
+    try {
+      const next = await request(`/jobs/${jobId}/cancel`, {method:'POST'});
+      setJob(old => old?.id !== jobId || !activeStatuses.includes(old.status) ? old
+        : next.status === 'cancelling' ? {...old, status: next.status} : next);
+      if (!activeStatuses.includes(next.status)) refresh();
+    } catch (error) { setJobError(error.message); }
+  }
+
+  const metrics = job?.metrics || job?.summary || {};
+  return <div className="layout">
+    <aside className="sidebar">
+      <a href="#overview" className="brand"><span><Activity size={23}/></span>ROADVISION <b>AI</b></a>
+      <nav aria-label="Main navigation">
+        <a href="#overview"><LayoutGrid size={18}/> Overview</a>
+        <a href="#video-analysis"><Video size={18}/> Video Analysis</a>
+        <a href="#history"><History size={18}/> History</a>
+      </nav>
+    </aside>
+    <main>
+      <header className="heading" id="overview">
+        <div><h1>Traffic overview</h1><p>Count road users and review traffic footage.</p></div>
+        <button type="button" className={`connection ${online ? 'online' : ''}`} onClick={refresh}
+          title="Check the backend connection"><span/>{online ? 'Connected' : 'Backend offline · Retry'}</button>
+      </header>
+      <div className="stats">
+        <Stat icon={CarFront} label="Total vehicles detected" value={number(metrics.unique_vehicles)} tone="teal"
+          help="Confirmed vehicle tracks. Occlusion or tracking errors can cause missed or repeated counts."/>
+        <Stat icon={PersonStanding} label="Pedestrians detected" value={number(metrics.unique_pedestrians)} tone="blue"
+          help="Confirmed pedestrian tracks. Tracking errors can affect this estimate."/>
+        <Stat icon={Activity} label="Traffic level" value={metrics.overall_density || '—'} tone="green"
+          help="Low, Medium, or High based on the average number of visible vehicles."/>
+        <Stat icon={ShieldAlert} label="Safety alerts" value={number(metrics.safety_warnings)} tone="amber"
+          help="Potential safety concerns for manual review."/>
+      </div>
+      <section id="video-analysis" className="analysis-layout">
+        <form className="panel upload-panel" onSubmit={start}>
+          <h2>Upload a video</h2>
+          <p className="muted">MP4, AVI, MOV, or MKV · Up to 500 MB</p>
+          <input ref={input} type="file" accept=".mp4,.avi,.mov,.mkv" hidden onChange={event => {
+            choose(event.target.files[0]); event.target.value = '';
+          }}/>
+          <button type="button" className={`upload-target ${dragging ? 'dragging' : ''}`} disabled={uploading}
+            onClick={() => input.current.click()} onDragOver={event => { event.preventDefault(); setDragging(true); }}
+            onDragLeave={() => setDragging(false)} onDrop={event => {
+              event.preventDefault(); setDragging(false); choose(event.dataTransfer.files[0]);
+            }}>
+            {file ? <FileVideo size={24}/> : <Upload size={24}/>}
+            <strong>{file?.name || 'Drop a video here'}</strong>
+            <span>{file ? 'Click to choose a different file' : 'or click to browse'}</span>
+          </button>
+          <button type="submit" className="button primary" disabled={!file || !online || uploading}>
+            <Play size={16}/>{uploading ? 'Uploading…' : 'Start analysis'}
+          </button>
+          {uploadError && <p className="error" role="alert"><CircleAlert size={17}/>{uploadError}</p>}
+          <Configuration file={file} config={config} onChange={setConfig}/>
+        </form>
+        <VideoPanel key={jobId || 'empty'} job={job} metrics={metrics} cancel={cancel} error={jobError}/>
+      </section>
+      <div className="results-grid">
+        <Breakdown counts={metrics.unique_vehicle_classes}/>
+        <section className="panel">
+          <h2>Traffic information</h2>
+          <MetricRows items={[
+            ['Vehicles passing counting line', number(metrics.unique_crossing_vehicles ?? metrics.total_line_crossings),
+              'Each confirmed vehicle is counted once in this total, even if it crosses several lines.'],
+            ['Average visible vehicles', number(metrics.average_vehicles_per_frame)],
+            ['Maximum vehicles at once', number(metrics.maximum_vehicles_per_frame)],
+            ['Overall traffic level', metrics.overall_density || '—'],
+            ['Video duration', seconds(metrics.video_duration)],
+          ]}/>
+        </section>
+      </div>
+      <Safety key={jobId || 'no-job'} job={job} metrics={metrics}/>
+      <details className="panel technical">
+        <summary>Technical Details</summary>
+        <MetricRows items={[
+          ['AI model', metrics.model || '—'], ['Tracking algorithm', metrics.tracker || '—'],
+          ['Device', metrics.device?.startsWith('cuda') ? 'GPU' : metrics.device?.toUpperCase() || '—'],
+          ['Processing FPS', number(metrics.processing_fps)], ['Frames processed', number(job?.frame)],
+          ['Valid frames', number(metrics.valid_frames)], ['Invalid frames', number(metrics.invalid_frames)],
+          ['Processing duration', seconds(metrics.processing_seconds)],
+        ]}/>
+      </details>
+      <section className="panel history-panel" id="history">
+        <div className="section-heading"><h2><Clock3 size={18}/> History</h2>
+          <button type="button" className="button secondary small" onClick={refresh}>Refresh</button></div>
+        {!history.length && <p className="muted">Analyzed videos will appear here.</p>}
+        {history.map(item => <div className="history-row" key={item.id}>
+          <div><strong>{item.filename}</strong>
+            <span>{statusLabel(item.status)} · {new Date(item.created_at).toLocaleString()}</span></div>
+          <a href="#video-analysis" className="button secondary small" onClick={() => open(item.id)}>View</a>
+        </div>)}
+      </section>
+    </main>
+  </div>;
+}

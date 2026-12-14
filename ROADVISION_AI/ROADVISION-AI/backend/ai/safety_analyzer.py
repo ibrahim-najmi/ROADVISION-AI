@@ -1,135 +1,107 @@
-from collections import defaultdict, deque
+from collections import deque
 from math import hypot
+
+from backend.ai.traffic_analytics import VEHICLES, observations
 
 
 class SafetyAnalyzer:
-    """Conservative, explainable image-space safety event analyzer.
-
-    Zone entry is informational only. Proximity requires persistent observations.
-    Wrong-way analysis is disabled unless a camera-specific expected direction is set.
-    These rules are not calibrated collision-risk estimates.
-    """
-    VEHICLES = {"car", "motorcycle", "bus", "truck", "bicycle"}
+    """Time-based, image-space review rules scoped to one monitoring region."""
 
     def __init__(self, zone=(0.25, 0.35, 0.75, 0.95), expected_direction=None,
-                 proximity_pixels=70, proximity_min_frames=5,
-                 wrong_way_min_pixels=35, wrong_way_window=8,
-                 event_cooldown_frames=30):
+                 proximity_pixels=70, proximity_min_frames=5, wrong_way_min_pixels=35,
+                 wrong_way_window=8, event_cooldown_frames=30, *, fps=30,
+                 persistence=None, cooldown=None, enabled=True, record_zone_observations=True):
         l, t, r, b = zone
         if not (0 <= l < r <= 1 and 0 <= t < b <= 1):
-            raise ValueError("Zone must be normalized LEFT TOP RIGHT BOTTOM values from 0 to 1.")
-        if expected_direction not in (None, "up", "down"):
-            raise ValueError("Expected direction must be up, down, or None.")
-        if proximity_pixels <= 0 or proximity_min_frames < 2:
-            raise ValueError("Proximity threshold must be positive and min frames at least 2.")
-        if wrong_way_min_pixels <= 0 or wrong_way_window < 2 or event_cooldown_frames < 1:
-            raise ValueError("Wrong-way threshold/window and cooldown must be positive.")
-        self.zone = tuple(map(float, zone))
-        self.expected = expected_direction
-        self.proximity = float(proximity_pixels)
-        self.proximity_min_frames = int(proximity_min_frames)
-        self.wrong_min = float(wrong_way_min_pixels)
-        self.wrong_window = int(wrong_way_window)
-        self.cooldown = int(event_cooldown_frames)
-        self.history = defaultdict(lambda: deque(maxlen=self.wrong_window))
-        self.zone_seen = set()
-        self.wrong_last_event = {}
-        self.pair_streak = defaultdict(int)
-        self.pair_last_event = {}
+            raise ValueError("Safety zone requires normalized left, top, right, bottom coordinates.")
+        if expected_direction not in (None, "up", "down", "left", "right"):
+            raise ValueError("Expected direction must be up, down, left or right.")
+        if min(proximity_pixels, wrong_way_min_pixels, fps) <= 0 or proximity_min_frames < 2:
+            raise ValueError("Safety thresholds must be positive.")
+        self.zone, self.expected = zone, expected_direction
+        self.enabled, self.record_zone_observations = enabled, record_zone_observations
+        self.proximity, self.wrong_min = proximity_pixels, wrong_way_min_pixels
+        self.fps = fps
+        self.persistence = (proximity_min_frames - 1) / fps if persistence is None else persistence
+        self.direction_window = (wrong_way_window - 1) / 30
+        self.cooldown = event_cooldown_frames / fps if cooldown is None else cooldown
+        self.zone_seen, self.history = set(), {}
+        self.episodes, self.last_event = {}, {}
+        self.last_time = None
         self.events = []
 
-    def _event(self, frame, kind, track, cls, severity, confidence, details):
-        event = {
-            "frame": int(frame), "event_type": kind, "track_id_or_pair": str(track),
-            "class": cls, "severity": severity, "confidence": confidence,
-            "details": details
-        }
+    def emit(self, frame, time, kind, ids, label, severity, details, region="monitoring_zone"):
+        event = {"frame": frame, "timestamp": round(time, 4), "event_type": kind,
+                 "track_id_or_pair": ":".join(map(str, ids)), "class": label,
+                 "severity": severity, "confidence": "LOW", "details": details,
+                 "region": region, "evidence_path": ""}
         self.events.append(event)
         return event
 
-    def update(self, frame, boxes, names, width, height):
-        emitted = []
-        if boxes is None or len(boxes) == 0:
-            self.pair_streak.clear()
-            return emitted
-
-        coords = boxes.xyxy.cpu().tolist()
-        ids = boxes.id.int().cpu().tolist() if boxes.id is not None else [None] * len(coords)
-        classes = boxes.cls.int().cpu().tolist()
+    def update(self, frame, boxes, names, width, height, *, timestamp=None, tracks=None, rows=None):
+        if not self.enabled:
+            return []
+        time = (frame - 1) / self.fps if timestamp is None else timestamp
+        if self.last_time is not None and time - self.last_time > max(.5, 3 / self.fps):
+            self.episodes.clear()
+            self.history.clear()
+        self.last_time = time
         l, t, r, b = self.zone
-        zone = (l * width, t * height, r * width, b * height)
-        persons, vehicles, active_pairs = [], [], set()
-
-        for tid, cid, xyxy in zip(ids, classes, coords):
-            x1, y1, x2, y2 = xyxy
-            cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-            label = names[int(cid)]
-            tid = int(tid) if tid is not None else None
-
-            if label == "person":
-                persons.append((tid, cx, cy))
-            elif label in self.VEHICLES:
-                vehicles.append((tid, cx, cy))
-
-            if tid is None:
+        people, vehicles, active, emitted = {}, {}, {}, []
+        if rows is None:
+            rows = observations(boxes, names)
+        for tid, label, _, (x1, y1, x2, y2) in rows:
+            if tid is None or (tracks is not None and not tracks[tid].confirmed):
                 continue
-
-            # Zone entry is logged as INFO, never labelled as danger by itself.
-            inside = zone[0] <= cx <= zone[2] and zone[1] <= cy <= zone[3]
-            if inside and tid not in self.zone_seen:
+            label = tracks[tid].label if tracks is not None else label
+            point = ((x1 + x2) / 2, y2)
+            x, y = point
+            if not (l * width <= x <= r * width and t * height <= y <= b * height):
+                continue
+            if self.record_zone_observations and tid not in self.zone_seen:
                 self.zone_seen.add(tid)
-                emitted.append(self._event(
-                    frame, "ZONE_ENTRY_INFO", tid, label, "INFO", "LOW",
-                    "Object centre entered the configured region; this alone is not evidence of danger."
-                ))
-
-            # Wrong-way heuristic only runs when the operator configures a camera direction.
-            if label in self.VEHICLES and self.expected:
-                hist = self.history[tid]
-                hist.append((frame, cy))
-                if len(hist) >= self.wrong_window:
-                    displacement = cy - hist[0][1]
-                    wrong = ((self.expected == "down" and displacement <= -self.wrong_min) or
-                             (self.expected == "up" and displacement >= self.wrong_min))
-                    last = self.wrong_last_event.get(tid, -10**9)
-                    if wrong and frame - last >= self.cooldown:
-                        self.wrong_last_event[tid] = frame
-                        emitted.append(self._event(
-                            frame, "DIRECTION_REVIEW", tid, label, "WARNING", "LOW",
-                            f"Vertical image displacement {displacement:.1f}px opposes configured "
-                            f"'{self.expected}' direction. Review lane/camera calibration; not a confirmed violation."
-                        ))
-
-        # Persistent proximity only: require consecutive frames, then one event per episode.
-        for pid, px, py in persons:
-            if pid is None:
-                continue
-            for vid, vx, vy in vehicles:
-                if vid is None:
-                    continue
-                pair = (pid, vid)
-                dist = hypot(px - vx, py - vy)
-                active_pairs.add(pair)
-                if dist <= self.proximity:
-                    self.pair_streak[pair] += 1
-                    streak = self.pair_streak[pair]
-                    last = self.pair_last_event.get(pair, -10**9)
-                    if streak == self.proximity_min_frames and frame - last >= self.cooldown:
-                        self.pair_last_event[pair] = frame
-                        emitted.append(self._event(
-                            frame, "PERSISTENT_PROXIMITY_REVIEW", f"{pid}:{vid}",
-                            "person+vehicle", "WARNING", "LOW",
-                            f"Centres remained within {self.proximity:.1f}px for "
-                            f"{streak} consecutive frames (current {dist:.1f}px). "
-                            "Image-space proximity only; review video manually."
-                        ))
-                else:
-                    # Hysteresis prevents flicker from repeatedly opening an episode.
-                    if dist > self.proximity * 1.2:
-                        self.pair_streak[pair] = 0
-
-        # Missing pairs break continuity; no warning is inferred across gaps.
-        for pair in list(self.pair_streak):
-            if pair not in active_pairs:
-                self.pair_streak[pair] = 0
+                emitted.append(self.emit(frame, time, "ZONE_ENTRY_INFO", (tid,), label, "INFO",
+                                         "Tracked road user observed inside the monitoring zone."))
+            if label == "person":
+                people[tid] = point
+            elif label in VEHICLES:
+                vehicles[tid] = point
+                if self.expected:
+                    axis = 0 if self.expected in ("left", "right") else 1
+                    history = self.history.setdefault(tid, deque())
+                    history.append((time, point[axis]))
+                    cutoff = time - self.direction_window
+                    while len(history) > 1 and history[1][0] <= cutoff:
+                        history.popleft()
+                    if len(history) > 1 and history[0][0] <= cutoff:
+                        old_time, old_position = history[0]
+                        next_time, next_position = history[1]
+                        baseline = old_position + (next_position - old_position) * (
+                            (cutoff - old_time) / (next_time - old_time))
+                        sign = 1 if self.expected in ("down", "right") else -1
+                        if (point[axis] - baseline) * sign <= -self.wrong_min:
+                            active["DIRECTION_REVIEW", (tid,)] = (
+                                label, f"Image motion opposed the configured {self.expected} direction.")
+        for tid in self.history.keys() - vehicles.keys():
+            del self.history[tid]
+        for pid, (px, py) in people.items():
+            for vid, (vx, vy) in vehicles.items():
+                key = ("PERSISTENT_PROXIMITY_REVIEW", (pid, vid))
+                distance = hypot(px - vx, py - vy)
+                alerted = self.episodes.get(key, (0, False))[1]
+                threshold = self.proximity * (1.2 if alerted else 1)
+                if distance <= threshold:
+                    active[key] = ("person+vehicle",
+                                   "A person and vehicle stayed close together in the video. "
+                                   f"They were about {distance:.0f} pixels apart when the alert appeared.")
+        for key in self.episodes.keys() - active.keys():
+            del self.episodes[key]
+        for (kind, ids), (label, details) in active.items():
+            key = kind, ids
+            start, alerted = self.episodes.setdefault(key, (time, False))
+            if (not alerted and time - start + 1e-8 >= self.persistence
+                    and time - self.last_event.get(key, -float("inf")) >= self.cooldown):
+                self.episodes[key] = start, True
+                self.last_event[key] = time
+                emitted.append(self.emit(frame, time, kind, ids, label, "WARNING", details))
         return emitted
